@@ -5,11 +5,12 @@
 (() => {
 'use strict';
 
-const VERSAO = '1.2.0';
+const VERSAO = '1.3.0';
 const FORMATO = 'vistoria-grilo-campo/1';
 const RESP = { ok: 'Em ordem', atencao: 'Ponto de atenção', na: 'Não se aplica', nv: 'Não verificado' };
 const RESP_ANT = { ok: 'Resolvido', atencao: 'Continua', na: 'Não se aplica', nv: 'Não verificado' };
 const RESP_CF = { ok: 'Confere', atencao: 'Diverge', nv: 'Não verificado' }; // item declarado no processo x encontrado no local
+const RESP_OB = { ok: 'Cumprida', atencao: 'Não cumprida', nv: 'Não verificado' }; // obrigação escrita no documento: a pergunta é se ela está sendo cumprida
 const PREP_MAX = 2 * 1048576;          // maior arquivo de visita preparada aceito
 const STATUS = { campo: 'Em andamento', concluida: 'Concluída', conferida: 'Enviada e conferida' };
 const MAX_MIDIAS = 12;                 // por ponto
@@ -169,9 +170,10 @@ function pontoExigencia(a) { // com a resposta já entregue ao órgão, o ponto 
 function areaDeConferencia(g) { // um grupo do processo protocolado (matérias-primas, máquinas, resíduos...) vira uma área do roteiro
   if (g.leitura === true) return { id: 'cf-' + g.id, nome: g.nome || 'Texto do documento', dinamica: 'conferencia', leitura: true, fonte: g.fonte || '', evidencia: false, foto: '', pontos: [], // texto padrão: o técnico consulta e não responde
     textos: g.itens.filter((it) => it && it.id && texto(it.t)).map((it) => ({ id: it.id, t: it.t, d: it.d || '', fonte: it.fonte || g.fonte || '' })) };
-  return { id: 'cf-' + g.id, nome: g.nome || 'Conferência do processo', dinamica: 'conferencia', fonte: g.fonte || '', evidencia: !!g.evidencia,
-    foto: g.foto || (g.evidencia ? 'Foto de cada item que divergir do processo e de cada item que não foi declarado.' : 'Anotação do que divergir do processo. Fotografe quando houver o que mostrar.'),
-    pontos: g.itens.filter((it) => it && it.id && texto(it.t)).map((it) => ({ id: it.id, t: it.t, a: it.d || '', f: '', fonte: it.fonte || g.fonte || '', rot: 'cf', semFoto: !g.evidencia, c: [['encontrado', 'O que foi encontrado de diferente?', 'tx', 'at']] })) };
+  const obrig = g.obrig === true;
+  return Object.assign({ id: 'cf-' + g.id, nome: g.nome || 'Conferência do processo', dinamica: 'conferencia', fonte: g.fonte || '', evidencia: !!g.evidencia,
+    foto: g.foto || (obrig ? 'Anotação do que não estiver sendo cumprido. Fotografe quando houver o que mostrar.' : g.evidencia ? 'Foto de cada item que divergir do processo e de cada item que não foi declarado.' : 'Anotação do que divergir do processo. Fotografe quando houver o que mostrar.'),
+    pontos: g.itens.filter((it) => it && it.id && texto(it.t)).map((it) => ({ id: it.id, t: it.t, a: it.d || '', f: '', fonte: it.fonte || g.fonte || '', rot: obrig ? 'ob' : 'cf', semFoto: !g.evidencia, c: [['encontrado', obrig ? 'O que não está sendo cumprido?' : 'O que foi encontrado de diferente?', 'tx', 'at']] })) }, obrig ? { obrig: true } : {});
 }
 function areasDaVisita(v) {
   const prep = v.preparo || {}; const fora = prep.semArea || {}; const din = []; const fix = [];
@@ -185,7 +187,7 @@ function areasDaVisita(v) {
     } else if (!fora[ar.id]) fix.push(ar);
   }
   const cf = (Array.isArray(prep.conferencia) ? prep.conferencia : []).filter((g) => g && g.id && Array.isArray(g.itens) && g.itens.length).map(areaDeConferencia);
-  return din.concat(cf.filter((a) => !a.leitura), fix, cf.filter((a) => a.leitura)); // primeiro o que pede resposta (o que veio dos documentos e as áreas da empresa); o texto só para consulta fica no fim do roteiro
+  return din.concat(cf.filter((a) => !a.leitura && !a.obrig), cf.filter((a) => a.obrig), fix, cf.filter((a) => a.leitura)); // primeiro o que pede resposta (o que veio dos documentos e as áreas da empresa); o texto só para consulta fica no fim do roteiro
 }
 function pontosDaArea(v, ar) {
   const base = ar.pontos.map((p) => Object.assign({ pid: ar.id + '.' + p.id }, p));
@@ -217,14 +219,14 @@ function faltasDoPonto(d, p, v) {
   return f;
 }
 function resumoDaVisita(v) {
-  let total = 0, resp = 0, atencao = 0, fotos = 0, videos = 0, audios = 0, conf = 0, diverge = 0, fora = 0;
+  let total = 0, resp = 0, atencao = 0, fotos = 0, videos = 0, audios = 0, conf = 0, diverge = 0, fora = 0, obrig = 0, descumpre = 0;
   for (const ar of areasDaVisita(v)) for (const d of pontosDaArea(v, ar)) {
-    total += 1; if (d.rot === 'cf') conf += 1; const p = S.pontos.get(d.pid); if (!p) continue;
+    total += 1; if (d.rot === 'cf') conf += 1; else if (d.rot === 'ob') obrig += 1; const p = S.pontos.get(d.pid); if (!p) continue;
     if (p.resposta) resp += 1;
-    if (p.resposta === 'atencao') { atencao += 1; if (d.fora) fora += 1; else if (d.rot === 'cf') diverge += 1; }
+    if (p.resposta === 'atencao') { atencao += 1; if (d.fora) fora += 1; else if (d.rot === 'cf') diverge += 1; else if (d.rot === 'ob') descumpre += 1; }
     for (const m of p.midias || []) { if (m.tipo === 'foto') fotos += 1; else if (m.tipo === 'video') videos += 1; else if (m.tipo === 'audio') audios += 1; }
   }
-  return { total, resp, atencao, fotos, videos, audios, conf, diverge, fora }; // conf: itens do processo; diverge: os que divergem; fora: existem e não foram declarados
+  return Object.assign({ total, resp, atencao, fotos, videos, audios, conf, diverge, fora }, obrig ? { obrig, descumpre } : {}); // conf: itens do processo; diverge: os que divergem; fora: existem e não foram declarados; obrig: obrigações dos documentos; descumpre: as não cumpridas (só aparecem quando a visita tem obrigações)
 }
 let resumoT = null;
 function atualizaResumo() {
@@ -300,6 +302,9 @@ function normalizaPreparada(o, tipos) {
     var grupo = { id: g.id, nome: tx(g.nome, 120), fonte: tx(g.fonte, 300), foto: tx(g.foto, 300), evidencia: g.evidencia === true, itens: [] };
     if (g.leitura != null && typeof g.leitura !== 'boolean') return { erro: 'No grupo "' + grupo.nome + '", a marca de "só para leitura" está escrita de um jeito que o celular não entende. Gere o arquivo de novo no escritório.' };
     if (g.leitura === true) { grupo.leitura = true; grupo.evidencia = false; grupo.foto = ''; } // texto padrão do documento: só para leitura, sem resposta item por item
+    if (g.obrig != null && typeof g.obrig !== 'boolean') return { erro: 'No grupo "' + grupo.nome + '", a marca de "obrigações a verificar" está escrita de um jeito que o celular não entende. Gere o arquivo de novo no escritório.' };
+    if (g.obrig === true && g.leitura === true) return { erro: 'O grupo "' + grupo.nome + '" veio marcado ao mesmo tempo como "só para leitura" e como "obrigações a verificar". Gere o arquivo de novo no escritório.' };
+    if (g.obrig === true) { grupo.obrig = true; grupo.evidencia = false; } // obrigações escritas no documento: o técnico verifica se cada uma está sendo cumprida; foto só quando houver o que mostrar
     for (i = 0; i < g.itens.length; i += 1) {
       var it = g.itens[i];
       if (!it || !idOk(it.id) || !tx(it.t, 400)) return { erro: 'No grupo "' + grupo.nome + '", o item da posição ' + (i + 1) + ' está sem o código ou sem o texto.' };
@@ -318,10 +323,21 @@ function normalizaPreparada(o, tipos) {
 }
 /*PREP-FIM*/
 const visitaDaPrep = (prid) => [...S.visitas.values()].find((v) => v.pacote && v.pacote.prid === prid) || null;
+const revNovaDe = (v) => { const rec = v && v.pacote ? S.preps.get(v.pacote.prid) : null; return rec && rec.pacote.rev > (v.pacote.rev || 1) ? rec : null; }; // a visita preparada guardada é mais nova que a usada para iniciar a visita
+const temRegistro = () => [...S.pontos.values()].some((p) => !p.removido && (p.extra || p.resposta || texto(p.nota) || texto(p.titulo) || (p.midias || []).length || Object.values(p.campos || {}).some((x) => texto(x)))); // a visita aberta já tem alguma resposta, nota, foto ou registro
+async function atualizaDaPrep(vid) { // troca o que veio do escritório pela revisão nova; só enquanto a visita não tem nenhuma resposta
+  const v = S.visitas.get(vid); const rec = revNovaDe(v); if (!v || !rec || somenteLeitura(v) || S.vid !== vid || !S.pontosProntos || temRegistro()) { pintar(); return; }
+  const p = rec.pacote; const pr = p.preparo; const ant = v.preparo || {}; const pk = v.pacote;
+  for (const k of ['cliente', 'cnpj', 'endereco']) if ((v[k] || '') === (pk[k] || '')) v[k] = p[k] || '';   // o que o técnico mudou à mão na identificação continua
+  if (p.tipo) v.tipo = p.tipo;
+  v.pacote = { prid: p.prid, rev: p.rev, geradoEm: p.geradoEm || '', origem: rec.origem, processo: clone(p.processo || {}), cliente: p.cliente, cnpj: p.cnpj || '', endereco: p.endereco || '' };
+  v.preparo = { licenca: clone(pr.licenca), cadris: clone(pr.cadris), exigencias: clone(pr.exigencias), anteriores: clone(pr.anteriores), pedir: clone(pr.pedir), docs: ant.docs || [], semArea: ant.semArea || {}, conferencia: clone(pr.conferencia) };
+  await salvaVisita(v, true); atualizaResumo(); avisar('Visita atualizada com a revisão ' + p.rev + ' enviada pelo escritório.', 6000); pintar(); agendaSync(2000);
+}
 function resumoPrep(p) { // frase curta com o que a visita preparada já traz
-  const pr = p.preparo || {}; let itens = 0; let leitura = 0; for (const g of pr.conferencia || []) { if (g.leitura === true) leitura += g.itens.length; else itens += g.itens.length; } const partes = [];
+  const pr = p.preparo || {}; let itens = 0; let leitura = 0; let obrig = 0; for (const g of pr.conferencia || []) { if (g.leitura === true) leitura += g.itens.length; else if (g.obrig === true) obrig += g.itens.length; else itens += g.itens.length; } const partes = [];
   const n = (q, um, varios) => { if (q) partes.push(q + ' ' + (q === 1 ? um : varios)); };
-  n((pr.exigencias || []).length, 'exigência técnica', 'exigências técnicas'); n(itens, 'item do processo para conferir', 'itens do processo para conferir'); n(leitura, 'item de texto do documento para consulta', 'itens de texto dos documentos para consulta');
+  n((pr.exigencias || []).length, 'exigência técnica', 'exigências técnicas'); n(itens, 'item do processo para conferir', 'itens do processo para conferir'); n(obrig, 'obrigação dos documentos para verificar', 'obrigações dos documentos para verificar'); n(leitura, 'item de texto do documento para consulta', 'itens de texto dos documentos para consulta');
   n((pr.anteriores || []).length, 'pendência do último relatório', 'pendências do último relatório'); n((pr.cadris || []).length, 'CADRI', 'CADRIs'); n((pr.pedir || []).length, 'documento a pedir', 'documentos a pedir');
   return partes.length ? partes.join(', ') : 'os dados da empresa';
 }
@@ -330,7 +346,7 @@ function guardaPrep(pacote, origem) { // devolve 'nova', 'atualizada', 'igual' o
   const ant = S.preps.get(pacote.prid);
   if (ant && ant.pacote.rev > pacote.rev) return 'antiga';
   const igual = !!ant && JSON.stringify(ant.pacote) === JSON.stringify(pacote);
-  S.preps.set(pacote.prid, { prid: pacote.prid, pacote, origem: (ant && ant.origem === 'escritorio') ? 'escritorio' : origem, recebidoEm: igual ? ant.recebidoEm : agoraISO(), app: VERSAO }); // app: a versão do aplicativo que conferiu e guardou o arquivo
+  S.preps.set(pacote.prid, { prid: pacote.prid, pacote, origem: (ant && ant.origem === 'escritorio') ? 'escritorio' : origem, recebidoEm: igual ? ant.recebidoEm : agoraISO(), app: VERSAO, rv: origem === 'escritorio' ? texto(S.cfg && S.cfg.receptorVersao) : '' }); // app: a versão do aplicativo que conferiu e guardou o arquivo; rv: a versão do receptor que entregou
   return !ant ? 'nova' : igual ? 'igual' : 'atualizada';
 }
 async function recebePreparada(ev) { // visita preparada entregue em arquivo
@@ -342,7 +358,9 @@ async function recebePreparada(ev) { // visita preparada entregue em arquivo
   if (r && r.erro) S.erroPrep = r.erro;
   if (S.erroPrep || !r) { pintar(); return; }
   const como = guardaPrep(r.pacote, 'arquivo'); await gravaPreps();
-  avisar(visitaDaPrep(r.pacote.prid) ? 'Esta visita preparada já foi iniciada neste aparelho. A visita em andamento continua como está.'
+  const emCurso = visitaDaPrep(r.pacote.prid);
+  avisar(emCurso && revNovaDe(emCurso) ? 'Esta visita já foi iniciada neste aparelho com a revisão ' + (emCurso.pacote.rev || 1) + '. A revisão ' + r.pacote.rev + ' ficou guardada: abra a visita para ver o que fazer.'
+    : emCurso ? 'Esta visita preparada já foi iniciada neste aparelho. A visita em andamento continua como está.'
     : como === 'atualizada' ? 'Visita preparada de ' + r.pacote.cliente + ' atualizada neste aparelho.'
     : como === 'igual' ? 'Esta visita preparada já estava neste aparelho.'
     : como === 'antiga' ? 'Este aparelho já tem uma revisão mais nova desta visita preparada. A mais nova foi mantida.' : 'Visita preparada de ' + r.pacote.cliente + ' guardada neste aparelho.', 6000);
@@ -365,28 +383,30 @@ async function iniciaPreparada(prid) { // cria a visita já preenchida com o que
 }
 async function buscaPreparadas() { // pergunta ao receptor quais visitas preparadas valem para este técnico; devolve quantas chegaram
   const r = await chamar('preparadas', {}, 60000); const lista = (Array.isArray(r.lista) ? r.lista : []).filter((x) => x && typeof x.prid === 'string');
-  const vivas = new Set(lista.map((x) => x.prid)); let novas = 0; let mudou = false;
+  const vivas = new Set(lista.map((x) => x.prid)); let novas = 0; let revs = 0; let mudou = false; const rvAgora = texto(S.cfg.receptorVersao);
   for (const [prid, rec] of [...S.preps]) if (rec.origem === 'escritorio' && !vivas.has(prid)) { S.preps.delete(prid); mudou = true; } // retirada pelo escritório ou já concluída
   for (const x of lista) {
     const ant = S.preps.get(x.prid);
     const emDia = !!ant && ant.pacote.rev >= (Number(x.rev) || 1); const iniciada = !!visitaDaPrep(x.prid);
-    // a mesma revisão é buscada de novo quando foi guardada por outra versão do aplicativo e a visita ainda não começou (a versão anterior não conhecia o texto só para consulta)
-    if (emDia && (iniciada || ant.app === VERSAO)) { if (ant.origem !== 'escritorio') { ant.origem = 'escritorio'; mudou = true; } continue; }
+    // a mesma revisão é buscada de novo quando foi guardada por outra versão do aplicativo, ou entregue por outra versão do receptor, e a visita ainda não começou (a versão anterior não conhecia as marcas novas)
+    if (emDia && (iniciada || (ant.app === VERSAO && (ant.origem !== 'escritorio' || (ant.rv || '') === rvAgora)))) { if (ant.origem !== 'escritorio') { ant.origem = 'escritorio'; ant.rv = rvAgora; mudou = true; } continue; }
     let resp; try { resp = await chamar('preparada', { prid: x.prid }, 60000); } catch (e) { if (e && (e.code === 'rede' || e.code === 'chave')) throw e; continue; }
     const n = normalizaPreparada(resp.pacote, S.cfg.roteiro.tipos); if (n.erro) continue;
     S.preps.delete(n.pacote.prid); guardaPrep(n.pacote, 'escritorio'); mudou = true;
-    if (!emDia && !iniciada) novas += 1;   // só conta o que aparece na lista: revisão nova de visita já iniciada não muda a visita em andamento
+    if (!emDia && !iniciada) novas += 1;   // revisão nova de visita já iniciada não muda a visita em andamento: ela é contada à parte, para o técnico ser avisado
+    else if (!emDia && iniciada) revs += 1;
   }
   if (mudou) await gravaPreps();
-  return novas;
+  return { novas, revs };
 }
 const versaoAntes = (a, b) => { const p = (x) => String(x || '').split('.').map((k) => parseInt(k, 10) || 0); const A = p(a); const B = p(b); return A[0] < B[0] || (A[0] === B[0] && A[1] < B[1]); }; // compara só os dois primeiros números da versão
 const receptorAntigo = () => { const rv = S.cfg && S.cfg.receptorVersao; return temReceptor() && !!rv && versaoAntes(rv, VERSAO) ? rv : ''; };
-const avisoDePreps = (n) => (n === 1 ? 'Chegou 1 visita preparada pelo escritório.' : 'Chegaram ' + n + ' visitas preparadas pelo escritório.');
+const avisoDePreps = (r) => [r.novas === 1 ? 'Chegou 1 visita preparada pelo escritório.' : r.novas ? 'Chegaram ' + r.novas + ' visitas preparadas pelo escritório.' : '',
+  r.revs === 1 ? 'O escritório enviou revisão nova de 1 visita já iniciada neste aparelho: abra a visita para ver.' : r.revs ? 'O escritório enviou revisão nova de ' + r.revs + ' visitas já iniciadas neste aparelho: abra cada uma para ver.' : ''].filter(Boolean).join(' ');
 async function buscaAgora() { // botão "Buscar visitas preparadas"
   if (S.buscandoPrep || !temReceptor()) return;
   S.buscandoPrep = true; S.erroPrep = null; pintar();
-  try { const n = await buscaPreparadas(); avisar(n ? avisoDePreps(n) : 'Nenhuma visita preparada nova no escritório.', 6000); }
+  try { const n = await buscaPreparadas(); avisar(avisoDePreps(n) || 'Nenhuma visita preparada nova no escritório.', 7000); }
   catch (e) {
     const c = e && e.code;
     S.erroPrep = c === 'rede' ? 'Sem conexão agora. As visitas preparadas que já estão neste aparelho continuam disponíveis.'
@@ -406,8 +426,10 @@ function blocoPreparadas() { // na lista: as visitas preparadas que ainda não f
       h('div', { class: 'linha' }, h('span', { class: 'cresce forte', style: 'overflow-wrap:anywhere', text: p.cliente }), h('span', { class: 'pill', 'data-s': 'concluida', text: 'Preparada' })),
       h('p', { class: 'small muted', text: sub }),
       h('p', { class: 'small', text: 'Já vem com ' + resumoPrep(p) + '.' }),
-      rec.origem !== 'escritorio' && rec.app !== VERSAO ? h('p', { class: 'small muted', 'data-aviso': 'prep-antiga', text: 'Guardada por uma versão anterior do aplicativo. Abra o arquivo de novo para receber as novidades desta versão.' }) : null,
-      h('button', { class: 'btn pri cheio', type: 'button', 'data-acao': 'iniciar-prep', onclick: () => iniciaPreparada(p.prid) }, 'Iniciar esta visita'));
+      rec.origem !== 'escritorio' && rec.app !== VERSAO ? h('p', { class: 'small', 'data-aviso': 'prep-antiga', text: 'Guardada por uma versão anterior do aplicativo. Abra o arquivo de novo, o mesmo que o escritório enviou, para receber as novidades desta versão antes de iniciar.' }) : null,
+      rec.origem !== 'escritorio' && rec.app !== VERSAO ? h('button', { class: 'btn pri cheio', type: 'button', 'data-acao': 'reabrir-prep', onclick: pedePreparada }, 'Abrir o arquivo de novo') : null,
+      rec.origem !== 'escritorio' && rec.app !== VERSAO ? h('button', { class: 'link small', type: 'button', 'data-acao': 'iniciar-prep', onclick: () => iniciaPreparada(p.prid) }, 'Iniciar assim mesmo, sem as novidades')
+        : h('button', { class: 'btn pri cheio', type: 'button', 'data-acao': 'iniciar-prep', onclick: () => iniciaPreparada(p.prid) }, 'Iniciar esta visita'));
     if (rec.origem !== 'escritorio') { const b = h('button', { class: 'link small', type: 'button', 'data-acao': 'remover-prep' }, 'Remover do aparelho'); doisToques(b, 'Remover do aparelho', 'Toque de novo para remover esta visita preparada', () => removePrep(p.prid)); card.append(b); }
     out.push(card);
   }
@@ -419,10 +441,16 @@ function blocoPacote(v) { // na visita: de onde veio o que já está preenchido
   if (proc.mce) linhas.push('MCE nº ' + proc.mce + (proc.mceData ? ', de ' + dataBR(proc.mceData) : '') + '.');
   if (proc.licenca) linhas.push('Licença nº ' + proc.licenca + '.');
   if (proc.observacao) linhas.push(proc.observacao);
-  const prep = v.preparo || {}; const confere = (prep.conferencia || []).some((g) => g.leitura !== true) || (prep.exigencias || []).some((a) => texto(a.declarado)); const soLer = (prep.conferencia || []).some((g) => g.leitura === true);
+  const prep = v.preparo || {}; const temProc = (prep.conferencia || []).some((g) => g.leitura !== true && g.obrig !== true); const confere = temProc || (prep.exigencias || []).some((a) => texto(a.declarado)); const soLer = (prep.conferencia || []).some((g) => g.leitura === true); const temOb = (prep.conferencia || []).some((g) => g.obrig === true);
+  const nova = revNovaDe(v); const avisoRev = []; // o escritório mandou revisão nova depois de a visita começar
+  if (nova && !somenteLeitura(v)) {
+    const livre = S.vid === v.vid && S.pontosProntos && !temRegistro();
+    avisoRev.push(h('div', { class: 'aviso', id: 'aviso-rev-nova', text: 'O escritório enviou a revisão ' + nova.pacote.rev + ' desta visita preparada. Esta visita foi iniciada com a revisão ' + (v.pacote.rev || 1) + '. ' + (livre ? 'Como ainda não há nenhuma resposta registrada, você pode atualizar a visita.' : 'Como já há respostas ou registros, a visita continua com a revisão ' + (v.pacote.rev || 1) + ': avise o escritório e combine com ele o que mudou.') }));
+    if (livre) { const b = h('button', { class: 'btn cheio', type: 'button', id: 'btn-atualiza-rev' }, 'Atualizar esta visita com a revisão nova'); doisToques(b, 'Atualizar esta visita com a revisão nova', 'Toque de novo: os dados preenchidos pelo escritório são trocados pelos da revisão nova', () => atualizaDaPrep(v.vid)); avisoRev.push(b); }
+  }
   return h('div', { class: 'card', id: 'pacote-card' }, h('h3', { text: 'Visita preparada pelo escritório' }),
     linhas.length ? h('p', { class: 'small', text: linhas.join(' ') }) : null,
-    h('p', { class: 'small muted', text: 'O que já consta nos documentos veio preenchido, com a fonte de cada item. ' + (confere ? 'No local, marque cada item do processo como "Confere", "Diverge" ou "Não verificado" e registre o que existir na empresa e não estiver no processo.' : 'No local, confira cada ponto e complete o que faltar.') + (soLer ? ' O texto padrão dos documentos vem só para consulta: não é necessário responder item por item.' : '') }));
+    h('p', { class: 'small muted', text: 'O que já consta nos documentos veio preenchido, com a fonte de cada item. ' + (confere ? 'No local, marque cada item do processo como "Confere", "Diverge" ou "Não verificado"' + (temProc ? ' e registre o que existir na empresa e não estiver no processo.' : '.') : 'No local, confira cada ponto e complete o que faltar.') + (temOb ? ' Nas obrigações escritas nos documentos, marque "Cumprida", "Não cumprida" ou "Não verificado".' : '') + (soLer ? ' O texto padrão dos documentos vem só para consulta: não é necessário responder item por item.' : '') }), avisoRev);
 }
 
 /* ------------------------------------------------------------------ localização */
@@ -625,8 +653,8 @@ async function verificaRoteiro(forcar) { // nome do técnico, roteiro e visitas 
   if (!forcar && Date.now() - ult < 3600000) return;
   const r = await chamar('ping', {}, 30000); const cfg = S.cfg; let novo = null; // falha aqui é de rede ou de chave: vale para o envio todo
   cfg.receptorVersao = texto(r.receptor);
-  if (typeof r.prepMarca === 'string' && (forcar || r.prepMarca !== cfg.prepMarca || cfg.prepApp !== VERSAO)) { // receptor antigo não manda a marca: nada a buscar. Depois de atualizar o aplicativo, busca uma vez
-    try { const n = await buscaPreparadas(); cfg.prepMarca = r.prepMarca; cfg.prepApp = VERSAO; if (n) avisar(avisoDePreps(n), 7000); }
+  if (typeof r.prepMarca === 'string' && (forcar || r.prepMarca !== cfg.prepMarca || cfg.prepApp !== VERSAO || (cfg.prepRv || '') !== cfg.receptorVersao)) { // receptor antigo não manda a marca: nada a buscar. Depois de atualizar o aplicativo, busca uma vez
+    try { const n = await buscaPreparadas(); cfg.prepMarca = r.prepMarca; cfg.prepApp = VERSAO; cfg.prepRv = cfg.receptorVersao; if (avisoDePreps(n)) avisar(avisoDePreps(n), 7000); }
     catch (e) { if (e && (e.code === 'rede' || e.code === 'chave')) throw e; }
   }
   if (r.tecnico && texto(r.tecnico.nome)) cfg.tecnico = { id: texto(r.tecnico.id) || cfg.tecnico.id, nome: texto(r.tecnico.nome) };
@@ -855,7 +883,8 @@ function telaLista() {
         h('span', { class: 'linha' }, h('span', { class: 'tit cresce', text: v.cliente || 'Sem nome' }), h('span', { class: 'pill', 'data-s': est, text: STATUS[est] || 'Em andamento' })),
         h('span', { class: 'sub small muted', text: 'Visita de ' + dataBR(v.data) + (tp ? ' · ' + tp.nome : '') }),
         h('span', { class: 'prog' }, h('i', { style: 'width:' + pct + '%' })),
-        h('span', { class: 'sub cont' }, (r.resp || 0) + ' de ' + (r.total || '–') + ' pontos', r.atencao ? [' · ', h('b', { text: r.atencao + ' de atenção' })] : null, envio)),
+        h('span', { class: 'sub cont' }, (r.resp || 0) + ' de ' + (r.total || '–') + ' pontos', r.atencao ? [' · ', h('b', { text: r.atencao + ' de atenção' })] : null, envio),
+        revNovaDe(v) && !somenteLeitura(v) ? h('span', { class: 'sub small', 'data-rev-nova': '1', style: 'color:var(--warn)', text: 'O escritório enviou revisão nova desta visita preparada. Abra para ver.' }) : null),
       h('span', { class: 'seta', 'aria-hidden': 'true', text: '›' })));
   }
   out.push(blocoInstalar());
@@ -988,8 +1017,8 @@ function blocoPreparo(v, ro) {
 function itensDoRoteiro(v) { // com conferência do processo, o roteiro ganha dois títulos: o que vem dos documentos e as áreas da empresa
   const areas = areasDaVisita(v); const temCf = areas.some((a) => a.dinamica === 'conferencia'); const out = []; let fase = '';
   for (const ar of areas) {
-    const f = ar.leitura ? 'lei' : ar.dinamica === 'conferencia' ? 'cf' : ar.dinamica ? 'din' : 'fix';
-    if (temCf && f !== fase) { fase = f; if (f === 'cf') out.push(h('p', { class: 'sec', text: 'Conferência do processo' })); else if (f === 'lei') out.push(h('p', { class: 'sec', id: 'sec-leitura', text: 'Texto dos documentos, para consulta' })); else if (f === 'fix') out.push(h('p', { class: 'sec', text: 'Áreas da empresa' })); }
+    const f = ar.leitura ? 'lei' : ar.obrig ? 'ob' : ar.dinamica === 'conferencia' ? 'cf' : ar.dinamica ? 'din' : 'fix';
+    if (temCf && f !== fase) { fase = f; if (f === 'cf') out.push(h('p', { class: 'sec', text: 'Conferência do processo' })); else if (f === 'ob') out.push(h('p', { class: 'sec', id: 'sec-obrig', text: 'Obrigações dos documentos, para verificar' })); else if (f === 'lei') out.push(h('p', { class: 'sec', id: 'sec-leitura', text: 'Texto dos documentos, para consulta' })); else if (f === 'fix') out.push(h('p', { class: 'sec', text: 'Áreas da empresa' })); }
     out.push(itemArea(v, ar));
   }
   return out;
@@ -1087,7 +1116,7 @@ function telaArea(v) {
   const ro = somenteLeitura(v); const defs = pontosDaArea(v, ar);
   const out = [h('p', { class: 'small muted', text: 'Área ' + (i + 1) + ' de ' + areas.length }), h('h2', { text: ar.nome }), h('p', { class: 'small muted', text: ar.leitura ? 'Para consulta. Nenhuma resposta é pedida nesta área.' : 'Registros a fazer: ' + ar.foto })];
   if (ar.leitura) out.push(h('p', { class: 'small', id: 'lei-ajuda', text: 'Este é o texto padrão do documento, para consulta: não é necessário responder item por item. Se algo no local contrariar um destes itens, registre no botão do fim da tela.' + (ar.fonte ? ' Fonte: ' + ar.fonte + '.' : '') }));
-  else if (ar.dinamica === 'conferencia') out.push(h('p', { class: 'small', id: 'cf-ajuda', text: 'Cada item abaixo foi declarado no processo. Compare com o que você vê no local e marque "Confere" ou "Diverge".' + (ar.fonte ? ' Fonte: ' + ar.fonte + '.' : '') }));
+  else if (ar.dinamica === 'conferencia') out.push(h('p', { class: 'small', id: 'cf-ajuda', text: (ar.obrig ? 'Cada item abaixo é uma obrigação escrita no documento. Verifique se ela está sendo cumprida: marque "Cumprida" quando estiver e "Não cumprida" quando não estiver. Em uma proibição, "Cumprida" quer dizer que o que é proibido não acontece.' : 'Cada item abaixo foi declarado no processo. Compare com o que você vê no local e marque "Confere" ou "Diverge".') + (ar.fonte ? ' Fonte: ' + ar.fonte + '.' : '') }));
   if (!S.pontosProntos) { out.push(h('div', { class: 'vazio', text: 'Carregando…' })); return out; }
   if (ar.dinamica && !ar.leitura && !defs.length) out.push(h('div', { class: 'vazio' }, h('strong', { text: 'Nenhum item cadastrado' }), ar.dinamica === 'exigencias' ? 'Volte e cadastre as exigências técnicas da licença em "Preparação da visita".' : 'Volte e cadastre em "Preparação da visita" o que foi apontado no último relatório. Se esta é a primeira visita, siga para a próxima área.'));
   if (ar.id === 'docs' && ((v.preparo && v.preparo.pedir) || []).filter(valido).length) {
@@ -1100,11 +1129,11 @@ function telaArea(v) {
     const pid = 'x.' + ar.id + '.' + rand(6); const p = pontoLocal(pid, ar.id); p.extra = true; p.titulo = ''; p.resposta = 'atencao'; p.criadoEm = agoraISO();
     salvaPonto(pid, true); atualizaResumo(); pintar(); const el = $('tit-' + pid); if (el) el.focus();
   } }, 'Registrar outro achado nesta área'));
-  if (!ro && ar.leitura) out.push(h('button', { class: 'btn cheio', type: 'button', id: 'btn-contra', onclick: () => { // o que se vê no local e contraria o texto do documento
+  if (!ro && (ar.leitura || ar.obrig)) out.push(h('button', { class: 'btn cheio', type: 'button', id: 'btn-contra', onclick: () => { // o que se vê no local e contraria o texto do documento
     const pid = 'x.' + ar.id + '.' + rand(6); const p = pontoLocal(pid, ar.id); p.extra = true; p.contra = true; p.titulo = ''; p.resposta = 'atencao'; p.criadoEm = agoraISO();
     salvaPonto(pid, true); atualizaResumo(); pintar(); const el = $('tit-' + pid); if (el) el.focus();
-  } }, 'Registrar situação que contraria este texto'));
-  if (!ro && ar.dinamica === 'conferencia' && !ar.leitura) out.push(h('button', { class: 'btn cheio', type: 'button', id: 'btn-fora', onclick: () => { // o que existe na empresa e não foi declarado
+  } }, ar.obrig ? 'Registrar outra situação que contraria este documento' : 'Registrar situação que contraria este texto'));
+  if (!ro && ar.dinamica === 'conferencia' && !ar.leitura && !ar.obrig) out.push(h('button', { class: 'btn cheio', type: 'button', id: 'btn-fora', onclick: () => { // o que existe na empresa e não foi declarado
     const pid = 'x.' + ar.id + '.' + rand(6); const p = pontoLocal(pid, ar.id); p.extra = true; p.fora = true; p.titulo = ''; p.resposta = 'atencao'; p.criadoEm = agoraISO();
     salvaPonto(pid, true); atualizaResumo(); pintar(); const el = $('tit-' + pid); if (el) el.focus();
   } }, 'Registrar item que existe na empresa e não está no processo'));
@@ -1133,7 +1162,7 @@ function miniatura(pid, m, i, ro) {
   return b;
 }
 function cartaoPonto(v, ar, d, ro) {
-  const p = S.pontos.get(d.pid) || { resposta: '', campos: {}, nota: '', midias: [] }; const pid = d.pid; const rot = d.rot === 'ant' ? RESP_ANT : d.rot === 'cf' ? RESP_CF : RESP;
+  const p = S.pontos.get(d.pid) || { resposta: '', campos: {}, nota: '', midias: [] }; const pid = d.pid; const rot = d.rot === 'ant' ? RESP_ANT : d.rot === 'cf' ? RESP_CF : d.rot === 'ob' ? RESP_OB : RESP;
   const card = h('section', { class: 'card ponto', id: 'p-' + pid, 'data-r': p.resposta || '' });
   const mexe = () => pontoLocal(pid, ar.id);
   if (d.extra) {
@@ -1184,7 +1213,7 @@ function cartaoPonto(v, ar, d, ro) {
         semF ? h('p', { class: 'small muted', 'data-aviso': 'sem-fotos', text: 'A empresa não autorizou fotos nem vídeos. Descreva na nota ou grave uma nota de voz.' })
           : h('button', { class: 'link small', type: 'button', 'data-acao': 'galeria', onclick: () => { if (!cabeMais(alvo)) return; alvoArquivo = alvo; const i = $('in-galeria'); i.value = ''; i.click(); } }, 'Escolher fotos ou vídeos da galeria'));
     }
-    if (p.resposta === 'atencao' && !d.semFoto && !imagensDe(p).length && !semF) card.append(h('p', { class: 'small', style: 'color:var(--warn)', text: (d.fora ? 'Item que não está no processo' : d.rot === 'cf' ? 'Item que diverge do processo' : 'Ponto de atenção') + ' precisa de ao menos uma foto ou um vídeo.' }));
+    if (p.resposta === 'atencao' && !d.semFoto && !imagensDe(p).length && !semF) card.append(h('p', { class: 'small', style: 'color:var(--warn)', text: (d.fora ? 'Item que não está no processo' : d.rot === 'cf' ? 'Item que diverge do processo' : d.rot === 'ob' ? 'Obrigação não cumprida' : 'Ponto de atenção') + ' precisa de ao menos uma foto ou um vídeo.' }));
   }
   return card;
 }
@@ -1395,7 +1424,7 @@ function telaPendencias(v) {
   const livre = !semResp.length && !itens.length;
   if (livre) out.push(h('div', { class: 'aviso bom', text: 'Nada pendente. A visita está completa.' }));
   const r = resumoDaVisita(v);
-  out.push(h('p', { class: 'small muted', id: 'resumo-pend', text: r.resp + ' de ' + r.total + ' pontos respondidos, ' + r.atencao + ' de atenção, ' + r.fotos + (r.fotos === 1 ? ' foto, ' : ' fotos, ') + r.videos + (r.videos === 1 ? ' vídeo e ' : ' vídeos e ') + r.audios + (r.audios === 1 ? ' nota de voz.' : ' notas de voz.') + (r.conf || r.fora ? ' Do processo: ' + r.conf + (r.conf === 1 ? ' item para conferir' : ' itens para conferir') + ', ' + r.diverge + (r.diverge === 1 ? ' diverge' : ' divergem') + ' e ' + r.fora + (r.fora === 1 ? ' item encontrado não estava declarado.' : ' itens encontrados não estavam declarados.') : '') }));
+  out.push(h('p', { class: 'small muted', id: 'resumo-pend', text: r.resp + ' de ' + r.total + ' pontos respondidos, ' + r.atencao + ' de atenção, ' + r.fotos + (r.fotos === 1 ? ' foto, ' : ' fotos, ') + r.videos + (r.videos === 1 ? ' vídeo e ' : ' vídeos e ') + r.audios + (r.audios === 1 ? ' nota de voz.' : ' notas de voz.') + (r.conf || r.fora ? ' Do processo: ' + r.conf + (r.conf === 1 ? ' item para conferir' : ' itens para conferir') + ', ' + r.diverge + (r.diverge === 1 ? ' diverge' : ' divergem') + ' e ' + r.fora + (r.fora === 1 ? ' item encontrado não estava declarado.' : ' itens encontrados não estavam declarados.') : '') + (r.obrig ? ' Obrigações dos documentos: ' + r.obrig + ' para verificar, ' + (r.descumpre === 1 ? '1 não cumprida.' : (r.descumpre || 0) + ' não cumpridas.') : '') }));
   out.push(h('button', { class: 'btn pri cheio', type: 'button', id: 'btn-concluir', disabled: !livre, onclick: async () => {
     v.status = 'concluida'; v.concluidaEm = agoraISO(); v.resumo = r; await salvaVisita(v, true); desligaGPS();
     avisar(temReceptor() ? 'Visita concluída. O envio ao escritório começa quando houver sinal.' : 'Visita concluída e guardada neste aparelho.', 6000); ir('visita'); agendaSync(300);
