@@ -5,11 +5,11 @@
 (() => {
 'use strict';
 
-const VERSAO = '1.3.1';
+const VERSAO = '1.3.2';
 const RECEPTOR_MIN = '1.3.1';   // versão mínima do receptor que grava tudo o que este aplicativo envia (a coluna das obrigações não verificadas chegou na 1.3.1)
 const ORIGEM_DESDE = '1.3.1';   // versão do aplicativo que passou a registrar com certeza se a visita preparada veio do Drive ou de um arquivo: o que foi guardado antes dela tem origem desconhecida e nunca é apagado pela busca
 const PREP_DESDE = '1.3.0';     // versão do aplicativo em que a conferência do arquivo de visita preparada mudou pela última vez: o que foi guardado antes dela precisa ser conferido de novo
-const NV_AUTO = 'Não verificado nesta visita.';   // motivo escrito pelo botão coletivo das pendências
+const NV_AUTO = 'Não verificado nesta visita.';   // motivo escrito pelo botão coletivo das pendências; sai do ponto quando a resposta muda (1.3.2)
 const FORMATO = 'vistoria-grilo-campo/1';
 const RESP = { ok: 'Em ordem', atencao: 'Ponto de atenção', na: 'Não se aplica', nv: 'Não verificado' };
 const RESP_ANT = { ok: 'Resolvido', atencao: 'Continua', na: 'Não se aplica', nv: 'Não verificado' };
@@ -219,7 +219,7 @@ function faltasDoPonto(d, p, v) {
   if (d.extra && !texto(p.titulo)) f.push(d.fora ? 'falta dizer qual é o item' : d.contra ? 'falta dizer qual trecho não está sendo seguido' : 'falta dizer o que foi visto');
   if (p.resposta === 'atencao' && !d.semFoto && !imagensDe(p).length) {
     if (!semFotos(v)) f.push('falta foto ou vídeo');
-    else if (!texto(p.nota)) f.push('falta descrever na nota, porque a empresa não autorizou fotos');
+    else if (!texto(p.nota) || texto(p.nota) === NV_AUTO) f.push('falta descrever na nota, porque a empresa não autorizou fotos'); // a frase automática do botão coletivo não descreve nada (e não vai ao escritório)
   }
   const ob = d.rot === 'ob';   // obrigação do documento: o motivo automático do botão coletivo e o "Não sei" (aceitos até a 1.3.0) não valem como resposta
   for (const [k, perg] of perguntasDe(d, p.resposta)) { const x = texto((p.campos || {})[k]); if (!x || (ob && /^n[ãa]o sei\.?$/i.test(x))) f.push('falta responder "' + perg + '"'); }
@@ -592,7 +592,7 @@ function textoGPS() {
   if (!('geolocation' in navigator)) return 'Localização: este aparelho não informa a posição.';
   if (S.gpsErro === 'negada') return 'Localização bloqueada para este aplicativo. As fotos ficam só com data e hora.';
   const g = gpsAgora();
-  if (g) return 'Localização ligada, com precisão de ' + g.acc + ' m. Cada foto e vídeo guarda data, hora e posição.';
+  if (g) return 'Localização ligada, com precisão de ' + g.acc + ' m. Fotos e vídeos feitos agora guardam data, hora e posição.';
   return 'Aguardando o sinal de GPS. Enquanto ele não chega, as fotos ficam só com data e hora.';
 }
 function pintaGPS() { const el = $('gps-linha'); if (el) el.textContent = textoGPS(); }
@@ -643,12 +643,13 @@ function extensao(mime, nome) {
   if (m.startsWith('audio/webm')) return 'weba'; if (m.startsWith('audio/mp4')) return 'm4a'; if (m.startsWith('audio/ogg')) return 'ogg';
   const e = /\.([a-z0-9]{2,5})$/i.exec(nome || ''); return e ? e[1].toLowerCase() : 'bin';
 }
-async function guardaMidia(alvo, m) { // alvo: { vid, pid, areaId }; m: { tipo, blob, mime, mini, dur, em, nome }
+async function guardaMidia(alvo, m) { // alvo: { vid, pid, areaId }; m: { tipo, blob, mime, mini, dur, em, nome, semPos, origem, dataFoto }
   const mid = PREFIXO[m.tipo] + Date.now().toString(36) + rand(4);
   const mime = m.mime || m.blob.type || 'application/octet-stream';
   const reg = { mid, vid: alvo.vid, pid: alvo.pid, area: alvo.areaId || '', tipo: m.tipo, blob: m.blob, mime, bytes: m.blob.size, em: m.em || agoraISO(), enviado: 0, arquivo: mid + '.' + extensao(mime, m.nome) };
-  const meta = { mid, tipo: m.tipo, t: m.mini || '', em: reg.em, dur: Math.round((m.dur || 0) * 10) / 10, bytes: reg.bytes, mime, arquivo: reg.arquivo, legenda: '', gps: gpsAgora() };
+  const meta = { mid, tipo: m.tipo, t: m.mini || '', em: reg.em, dur: Math.round((m.dur || 0) * 10) / 10, bytes: reg.bytes, mime, arquivo: reg.arquivo, legenda: '', gps: m.semPos ? null : gpsAgora() };   // arquivo da galeria, feito antes ou documento: a posição de agora não é a de onde ele foi feito
   if (m.nome) meta.nome = String(m.nome).slice(0, 120);
+  if (m.semPos) meta.semPos = m.semPos; if (m.origem) meta.origem = m.origem; if (m.dataFoto) meta.dataFoto = true;
   try { await bd.put('midia', reg); } catch (e) { falhaDisco(e); throw e; }
   if (S.vid !== alvo.vid) return meta; // a visita foi fechada: o arquivo fica guardado e é religado ao abrir
   if (alvo.pid === '_preparo') { const v = S.visitas.get(alvo.vid); v.preparo.docs = v.preparo.docs || []; v.preparo.docs.push(meta); await salvaVisita(v, true); }
@@ -724,7 +725,7 @@ async function pontosDoBanco(vid) { if (S.vid === vid) return [...S.pontos.value
 const semMini = (lista) => (lista || []).map((m) => { const c = Object.assign({}, m); delete c.t; return c; });
 function paraEnvio(v, pontos) { // cópia sem as miniaturas e sem o controle de envio
   const visita = clone(v); delete visita.sync; if (visita.preparo) visita.preparo.docs = semMini(visita.preparo.docs);
-  return { visita, pontos: pontos.map((p) => Object.assign({}, p, { midias: semMini(p.midias) })) };
+  return { visita, pontos: pontos.map((p) => Object.assign({}, p, { midias: semMini(p.midias) }, p.resposta && p.resposta !== 'nv' && texto(p.nota) === NV_AUTO ? { nota: '' } : null)) }; // nota automática esquecida (gravada pela 1.3.1) não vai para o escritório
 }
 async function enviaVisita(v) {
   await descarregar();
@@ -1299,7 +1300,7 @@ function cartaoPonto(v, ar, d, ro) {
   if (d.fora) card.append(h('span', { class: 'pill', 'data-s': 'campo', style: 'align-self:flex-start', text: 'Não consta no processo' })); // a resposta deste item é sempre a mesma
   else if (d.contra) card.append(h('span', { class: 'pill', 'data-s': 'campo', style: 'align-self:flex-start', text: 'Contraria o documento' })); // idem: quem registrou por engano usa "Remover"
 
-  else card.append(h('div', { class: 'resp', 'data-n': String(opcoes.length), role: 'group', 'aria-label': 'Resposta' }, opcoes.map((k) => h('button', { type: 'button', 'data-v': k, 'aria-pressed': String(p.resposta === k), disabled: ro, onclick: () => { const q = mexe(); q.resposta = q.resposta === k ? '' : k; salvaPonto(pid, true); atualizaResumo(); pintaPonto(pid); } }, rot[k]))));
+  else card.append(h('div', { class: 'resp', 'data-n': String(opcoes.length), role: 'group', 'aria-label': 'Resposta' }, opcoes.map((k) => h('button', { type: 'button', 'data-v': k, 'aria-pressed': String(p.resposta === k), disabled: ro, onclick: () => { const q = mexe(); q.resposta = q.resposta === k ? '' : k; if (q.resposta && q.resposta !== 'nv' && texto(q.nota) === NV_AUTO) q.nota = ''; salvaPonto(pid, true); atualizaResumo(); pintaPonto(pid); } }, rot[k]))));
   if (d.extra && !ro) {
     const oQue = d.fora ? 'item' : d.contra ? 'registro' : 'achado';
     const b = h('button', { class: 'link small', type: 'button', 'data-acao': 'remover' }, 'Remover este ' + oQue);
@@ -1354,31 +1355,96 @@ function pedeMidia(alvo, modo) {
   else cameraDoCelular(alvo, modo);
 }
 function cameraDoCelular(alvo, modo) { alvoArquivo = alvo; const i = $(modo === 'video' ? 'in-video' : 'in-camera'); i.value = ''; i.click(); }
+/* Posição de foto e vídeo que vêm de fora da câmera do aplicativo (1.3.2). A posição de agora só vale para o que acabou
+   de ser feito. A data do arquivo (lastModified) não serve para decidir: o seletor de fotos do Android costuma não
+   informá-la (chega 0 ou com a hora de agora). Vale a origem (câmera do celular ou galeria) e a data que a câmera grava
+   dentro do próprio arquivo (foto: EXIF DateTimeOriginal; vídeo: caixa mvhd do MP4). */
+const ARQUIVO_RECENTE = 5 * 60 * 1000; // feito há até 5 minutos: a posição de agora ainda vale
+const dataPlausivel = (t) => t > Date.UTC(2000, 0, 1) && t < Date.now() + 86400000 ? t : 0;
+function lerExif(b, t0, fim) { // b: DataView do começo do JPEG; t0: início do cabeçalho TIFF; devolve a hora em ms ou 0
+  const ordem = b.getUint16(t0); const le = ordem === 0x4949; if (!le && ordem !== 0x4D4D) return 0;
+  const u16 = (q) => b.getUint16(t0 + q, le), u32 = (q) => b.getUint32(t0 + q, le);
+  if (u16(2) !== 42) return 0;
+  const campo = (ifd, tag) => { const n = Math.min(u16(ifd), 512); for (let k = 0; k < n; k++) { const e = ifd + 2 + k * 12; if (u16(e) === tag) return e; } return -1; };
+  const asc = (e) => { const n = Math.min(u32(e + 4), 64); const ini = t0 + (n <= 4 ? e + 8 : u32(e + 8)); let s = ''; for (let k = 0; k < n && ini + k < fim; k++) { const c = b.getUint8(ini + k); if (!c) break; s += String.fromCharCode(c); } return s; };
+  const pExif = campo(u32(4), 0x8769); if (pExif < 0) return 0;
+  const exif = u32(pExif + 8); const eData = campo(exif, 0x9003); if (eData < 0) return 0;   // DateTimeOriginal: hora local de quando a foto foi tirada
+  const d = /^(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})/.exec(asc(eData)); if (!d) return 0;
+  const [a, me, di, hh, mi, ss] = d.slice(1).map(Number);
+  const eFuso = campo(exif, 0x9011); const f = eFuso < 0 ? null : /^([+-])(\d{2}):(\d{2})$/.exec(asc(eFuso));   // OffsetTimeOriginal, quando a câmera grava
+  const t = f ? Date.UTC(a, me - 1, di, hh, mi, ss) - (f[1] === '-' ? -1 : 1) * (Number(f[2]) * 60 + Number(f[3])) * 60000 : new Date(a, me - 1, di, hh, mi, ss).getTime();
+  return dataPlausivel(t);
+}
+async function dataDaFoto(file) { // quando a foto foi tirada, pelo EXIF do JPEG; 0 se a foto não diz
+  try {
+    const b = new DataView(await file.slice(0, 256 * 1024).arrayBuffer());
+    if (b.byteLength < 4 || b.getUint16(0) !== 0xFFD8) return 0;
+    for (let i = 2; i + 4 <= b.byteLength;) {
+      const marca = b.getUint16(i); const tam = b.getUint16(i + 2);
+      if ((marca & 0xFF00) !== 0xFF00 || marca === 0xFFDA || tam < 2) return 0;
+      if (marca === 0xFFE1 && i + 10 <= b.byteLength && b.getUint32(i + 4) === 0x45786966 && b.getUint16(i + 8) === 0) return lerExif(b, i + 10, Math.min(b.byteLength, i + 2 + tam));
+      i += 2 + tam;
+    }
+  } catch (e) { /* sem data */ }
+  return 0;
+}
+async function dataDoVideo(file) { // quando o vídeo foi gravado, pela caixa mvhd do MP4 (em UTC); 0 se o arquivo não diz
+  try {
+    const ler = async (ini, n) => new DataView(await file.slice(ini, ini + n).arrayBuffer());
+    let i = 0;
+    for (let k = 0; k < 64 && i + 8 <= file.size; k++) {
+      const c = await ler(i, 16); if (c.byteLength < 8) return 0;
+      let tam = c.getUint32(0); let cab = 8;
+      if (tam === 1) { if (c.byteLength < 16) return 0; tam = c.getUint32(8) * 4294967296 + c.getUint32(12); cab = 16; } else if (tam === 0) tam = file.size - i;
+      if (tam < cab) return 0;
+      if (c.getUint32(4) === 0x6D6F6F76) { // moov
+        const fimMoov = Math.min(file.size, i + tam);
+        for (let j = i + cab, q = 0; q < 64 && j + 20 <= fimMoov; q++) {
+          const s = await ler(j, 20); if (s.byteLength < 20) return 0;
+          if (s.getUint32(4) === 0x6D766864) { const seg = s.getUint8(8) === 1 ? s.getUint32(12) * 4294967296 + s.getUint32(16) : s.getUint32(12); return seg ? dataPlausivel((seg - 2082844800) * 1000) : 0; } // mvhd
+          const t2 = s.getUint32(0); if (t2 < 8) return 0; j += t2;
+        }
+        return 0;
+      }
+      i += tam;
+    }
+  } catch (e) { /* sem data */ }
+  return 0;
+}
+const dataDoArquivo = (file) => Number(file && file.lastModified) || 0;
 async function recebeFotos(ev) {
-  const files = [...(ev.target.files || [])]; const alvo = alvoArquivo; ev.target.value = ''; if (!alvo || !files.length) return;
+  const files = [...(ev.target.files || [])]; const alvo = alvoArquivo; const daGaleria = ev.target.id === 'in-galeria'; ev.target.value = ''; if (!alvo || !files.length) return;
   for (const file of files) {
     if (S.vid !== alvo.vid || !cabeMais(alvo)) break;
-    if (/^video\//.test(file.type) || /\.(mp4|mov|3gp|webm|mkv)$/i.test(file.name || '')) { await guardaVideoPronto(alvo, file); continue; }
+    if (/^video\//.test(file.type) || /\.(mp4|mov|3gp|webm|mkv)$/i.test(file.name || '')) { await guardaVideoPronto(alvo, file, daGaleria); continue; }
+    const tirada = await dataDaFoto(file);   // antes de reduzir: a foto reduzida perde o EXIF
+    // da galeria, só a data gravada na foto prova que ela acabou de ser tirada; da câmera do celular, a foto sem data é a que acabou de ser tirada
+    const agora = tirada ? Math.abs(Date.now() - tirada) <= ARQUIVO_RECENTE : !daGaleria;   // data no futuro: relógios em desacordo, não prova nada
     let r; try { r = await novaFoto(file); } catch (e) { avisar('Não consegui ler uma das imagens. Tente tirar a foto de novo.'); continue; }
-    try { await guardaMidia(alvo, { tipo: 'foto', blob: r.blob, mime: 'image/jpeg', mini: r.mini, em: new Date(file.lastModified || Date.now()).toISOString() }); } catch (e) { break; }
+    const em = new Date(tirada || (daGaleria ? dataDoArquivo(file) : 0) || Date.now()).toISOString();
+    try { await guardaMidia(alvo, { tipo: 'foto', blob: r.blob, mime: 'image/jpeg', mini: r.mini, em, semPos: agora ? '' : 'antes', origem: daGaleria ? 'galeria' : '', dataFoto: !!tirada }); } catch (e) { break; }
   }
 }
 async function recebeVideo(ev) {
   const file = (ev.target.files || [])[0]; const alvo = alvoArquivo; ev.target.value = ''; if (!alvo || !file || S.vid !== alvo.vid) return;
-  await guardaVideoPronto(alvo, file);
+  await guardaVideoPronto(alvo, file, false);
 }
-async function guardaVideoPronto(alvo, file) { // vídeo gravado fora do aplicativo (câmera do celular ou galeria)
+async function guardaVideoPronto(alvo, file, daGaleria) { // vídeo gravado fora do aplicativo (câmera do celular ou galeria)
   if (file.size > VIDEO_NATIVO_MAX) { avisar('Vídeo grande demais (' + tamanho(file.size) + '). Grave um vídeo mais curto, de até 30 segundos.', 7000); return; }
   avisar('Guardando o vídeo…');
+  const gravado = await dataDoVideo(file);
+  // da galeria, o vídeo nunca leva a posição de agora (o arquivo pode ter sido convertido e trazer a data da conversão); da câmera do celular, só se não tiver data antiga
+  const agora = !daGaleria && !(gravado && Math.abs(Date.now() - gravado) > ARQUIVO_RECENTE);
   const { mini, dur } = await miniDoVideo(file);
-  try { await guardaMidia(alvo, { tipo: 'video', blob: file, mime: file.type || 'video/mp4', mini, dur, nome: file.name }); avisar('Vídeo guardado no aparelho (' + tamanho(file.size) + ').'); } catch (e) { /* aviso já dado */ }
+  const em = new Date(gravado || (daGaleria ? dataDoArquivo(file) : 0) || Date.now()).toISOString();
+  try { await guardaMidia(alvo, { tipo: 'video', blob: file, mime: file.type || 'video/mp4', mini, dur, nome: file.name, em, semPos: agora ? '' : 'antes', origem: daGaleria ? 'galeria' : '', dataFoto: !!gravado }); avisar('Vídeo guardado no aparelho (' + tamanho(file.size) + ').'); } catch (e) { /* aviso já dado */ }
 }
 async function recebeDocs(ev) {
   const files = [...(ev.target.files || [])]; const alvo = alvoArquivo; ev.target.value = ''; if (!alvo || !files.length) return;
   for (const file of files) {
     if (S.vid !== alvo.vid) break;
     if (file.size > DOC_MAX) { avisar('O arquivo "' + file.name + '" tem ' + tamanho(file.size) + '. O limite por documento é ' + tamanho(DOC_MAX) + '.', 7000); continue; }
-    try { await guardaMidia(alvo, { tipo: 'doc', blob: file, mime: file.type || 'application/octet-stream', nome: file.name }); } catch (e) { break; }
+    try { await guardaMidia(alvo, { tipo: 'doc', blob: file, mime: file.type || 'application/octet-stream', nome: file.name, semPos: 'doc' }); } catch (e) { break; }   // a posição de onde o documento foi anexado não informa nada
   }
   if (S.vid === alvo.vid && S.tela === 'visita') { S.prepAberta = true; pintar(); }
 }
@@ -1513,9 +1579,10 @@ function abrirMidia(pid, mid, ro) {
   const fechar = () => { const md = box.querySelector('video, audio'); if (md) { try { md.pause(); } catch (e) { /* segue */ } } box.remove(); if (pid === '_preparo') { if (S.tela === 'visita') { S.prepAberta = true; pintar(); } } else pintaPonto(pid); };
   const exc = h('button', { class: 'btn perigo', type: 'button', id: 'midia-excluir' }, 'Excluir');
   doisToques(exc, 'Excluir', 'Toque de novo para excluir', async () => { await apagaMidia(pid, mid); fechar(); });
-  const g = m.gps; const onde = g ? ' Posição: ' + g.lat.toFixed(5) + ', ' + g.lon.toFixed(5) + ' (precisão de ' + g.acc + ' m).' : (m.tipo === 'doc' ? '' : ' Sem posição de GPS.');
+  const g = m.gps; const onde = g ? ' Posição: ' + g.lat.toFixed(5) + ', ' + g.lon.toFixed(5) + ' (precisão de ' + g.acc + ' m).' : (m.tipo === 'doc' ? '' : m.semPos ? ' Sem posição: arquivo escolhido da galeria ou feito antes de ser anexado; o aplicativo não sabe onde ele foi feito.' : ' Sem posição de GPS.');
+  const quando = m.origem === 'galeria' && !m.dataFoto ? 'Data do arquivo informada pelo celular (pode não ser a de quando ele foi feito): ' : m.dataFoto ? 'Feito em ' : 'Registrado em ';
   const box = h('div', { class: 'luz', role: 'dialog', 'aria-label': 'Registro' }, visor,
-    h('p', { class: 'small muted', text: (m.nome ? m.nome + '. ' : '') + 'Registrado em ' + horaBR(m.em) + ', ' + tamanho(m.bytes) + (m.dur ? ', duração ' + mmss(m.dur) : '') + '.' + onde + (m.recuperada ? ' Arquivo recuperado depois de um fechamento inesperado.' : '') }),
+    h('p', { class: 'small muted', text: (m.nome ? m.nome + '. ' : '') + quando + horaBR(m.em) + ', ' + tamanho(m.bytes) + (m.dur ? ', duração ' + mmss(m.dur) : '') + '.' + onde + (m.recuperada ? ' Arquivo recuperado depois de um fechamento inesperado.' : '') }),
     h('label', { class: 'campo' }, 'Legenda', leg),
     h('div', { class: 'botoes' }, h('button', { class: 'btn pri', type: 'button', id: 'midia-fechar', onclick: fechar }, 'Fechar'), ro ? null : exc));
   document.body.append(box);
