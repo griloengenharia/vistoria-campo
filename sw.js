@@ -1,6 +1,6 @@
 /* Vistoria Campo: guarda os arquivos do aplicativo no aparelho para ele abrir sem internet.
    A versão abaixo precisa ser a mesma do app.js. Mudou qualquer arquivo do aplicativo, muda a versão. */
-const VERSAO = '1.3.0';
+const VERSAO = '1.3.1';
 const CACHE = 'vg-campo-' + VERSAO;
 const ARQUIVOS = ['./', 'index.html', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png'];
 
